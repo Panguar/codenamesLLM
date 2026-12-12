@@ -1,0 +1,14 @@
+# Настройки ИИ-агентов разработки (локальные)
+CLAUDE.md
+AGENTS.md
+.claude/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Логи партий и секреты
+logs/
+.env
