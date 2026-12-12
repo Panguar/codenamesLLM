@@ -1,2 +1,7 @@
 AGENTS.md
 CLAUDE.md
+__pycache__/
+.venv/
+.env
+.idea/
+.vscode/
