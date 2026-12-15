@@ -26,12 +26,14 @@ _opener = build_opener(ProxyHandler({}))
 
 # think=False выключает режим рассуждений: иначе модель долго думает вслух и съедает минуту.
 # temperature=0 даёт один и тот же ответ на один и тот же вопрос.
+# num_predict ограничивает длину ответа: без него модель может писать по 10 секунд.
 # keep_alive держит модель в памяти между ходами, чтобы не загружать её заново каждый раз.
 GENERATE_SETTINGS: dict[str, object] = {
     "think": False,
-    "options": {"temperature": 0},
+    "options": {"temperature": 0, "num_predict": 100},
     "keep_alive": "60m",
 }
+WARM_UP_SECONDS = 180
 _requests_left = 0
 _deadline = 0.0
 
@@ -86,6 +88,21 @@ def ask(question: str) -> str:
     if not isinstance(text, str):
         raise LLMUnavailable("В ответе Ollama нет текста.")
     return text.strip()
+
+
+def warm_up() -> None:
+    """Загрузить модель в видеокарту при запуске бота, до первой подсказки.
+
+    Не тратит лимит подсказки. Если Ollama не запущена, только предупреждает:
+    бот всё равно будет подсказывать, но без модели.
+    """
+    started = time.monotonic()
+    try:
+        _request("generate", timeout=WARM_UP_SECONDS, keep_alive=GENERATE_SETTINGS["keep_alive"])
+    except LLMUnavailable as error:
+        print(f"Qwen недоступна, бот будет подсказывать без неё. {error}", flush=True)
+        return
+    print(f"Qwen готова, загрузка заняла {time.monotonic() - started:.0f} с.", flush=True)
 
 
 def download() -> None:
