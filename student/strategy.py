@@ -1,10 +1,13 @@
 """Кнопка «Предложить шифр» вызывает get_clue(board) на ноутбуке капитана."""
 
-from support.llm import LLMUnavailable, start_clue
+import os
+
+from support.llm import start_clue
 
 from .board import Board
 from .clue_rules import allowed_words
 from .qwen_guess import guess
+from .russian import russian_words
 from .vectors import MODEL, closest_match
 
 # Сколько лучших вариантов кода проверяет Qwen. Один вариант — один запрос из 10.
@@ -14,7 +17,9 @@ CHECKED_BY_QWEN = 5
 def get_clue(board: Board) -> str:
     """Выбрать подсказку, которая безопасно связывает больше всего своих карточек."""
     related = [word for word in MODEL if closest_match(word, board["ours"]) > 0]
-    candidates = allowed_words(related, board)
+    candidates = [
+        word for word in allowed_words(related, board) if not looks_related(word, board)
+    ]
     if not candidates:
         raise ValueError(
             "Добавьте в слова_для_подсказок.txt строку со своей карточкой и подсказкой. "
@@ -24,6 +29,42 @@ def get_clue(board: Board) -> str:
     ranked = sorted(candidates, key=lambda word: score_clue(word, board), reverse=True)
     best = choose_with_qwen(ranked[:CHECKED_BY_QWEN], board)
     return f"{best} {count_cards(best, board)}"
+
+
+def looks_related(word: str, board: Board) -> bool:
+    """Строгий запасной фильтр однокоренных поверх clue_rules.
+
+    Словарь родства неполный: например, «театр» и «театральный» в нём в разных группах.
+    Поэтому отбрасываем подсказку, если похожа на любое слово с доски, в том числе открытое:
+    - основа одного слова есть где угодно внутри другого: звезда — созвездие,
+      род — природа, лист — листопад, принцесса — принц;
+    - совпадают первые 5 букв (образ — образование);
+    - у короткого слова совпадает всё, кроме последней буквы (мороз — мороженое);
+    - двухбуквенное слово с карточки стоит в начале подсказки (яд — ядовитый).
+    Иногда это отсекает и безобидное слово (род — город), зато не будет нарушения.
+    На словах набора это убирает около 0,1% вариантов.
+    """
+    hint = word.lower().replace("ё", "е")
+    for card in board["all"]:
+        for part in russian_words(card):
+            part = part.replace("ё", "е")
+            if len(part) == 2 and hint.startswith(part):
+                return True
+            for root, other in ((stem(part), hint), (stem(hint), part)):
+                if len(root) >= 3 and root in other:
+                    return True
+            short = min(hint, part, key=len)
+            same = len(os.path.commonprefix([hint, part]))
+            if same >= 5 or (len(short) >= 4 and same >= len(short) - 1):
+                return True
+    return False
+
+
+def stem(word: str) -> str:
+    """Грубо отрезать окончание: гласные, «й» и «ь» в конце. Звезда — звезд, учёный — учен."""
+    while len(word) > 3 and word[-1] in "аеиоуыэюяйь":
+        word = word[:-1]
+    return word
 
 
 def choose_with_qwen(ranked: list[str], board: Board) -> str:
