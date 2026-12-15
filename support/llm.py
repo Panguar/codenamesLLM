@@ -13,7 +13,8 @@ import time
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-MODEL = "qwen2.5:1.5b"
+# Правила курса разрешают Qwen 1.5B, 4B и 9B. 4B целиком помещается в видеокарту на 6 ГБ.
+MODEL = "qwen3.5:4b"
 OLLAMA = "http://127.0.0.1:11434/api"
 
 # По правилам на одну подсказку даётся 10 запросов и 60 секунд. 15 секунд оставляем про запас.
@@ -22,6 +23,15 @@ MAX_SECONDS = 45
 
 # Ollama работает на этом же компьютере, поэтому системный прокси не нужен.
 _opener = build_opener(ProxyHandler({}))
+
+# think=False выключает режим рассуждений: иначе модель долго думает вслух и съедает минуту.
+# temperature=0 даёт один и тот же ответ на один и тот же вопрос.
+# keep_alive держит модель в памяти между ходами, чтобы не загружать её заново каждый раз.
+GENERATE_SETTINGS: dict[str, object] = {
+    "think": False,
+    "options": {"temperature": 0},
+    "keep_alive": "60m",
+}
 _requests_left = 0
 _deadline = 0.0
 
@@ -37,7 +47,7 @@ def start_clue() -> None:
     _deadline = time.monotonic() + MAX_SECONDS
 
 
-def _request(endpoint: str, timeout: float, **payload: str) -> dict[str, object]:
+def _request(endpoint: str, timeout: float, **payload: object) -> dict[str, object]:
     """Отправить запрос приложению Ollama на этом компьютере и прочитать ответ целиком."""
     request = Request(
         f"{OLLAMA}/{endpoint}",
@@ -70,7 +80,9 @@ def ask(question: str) -> str:
     if _requests_left <= 0 or seconds_left <= 0:
         raise LLMUnavailable("Лимит на подсказку исчерпан или не вызвана start_clue().")
     _requests_left -= 1
-    text = _request("generate", timeout=seconds_left, prompt=question).get("response")
+    text = _request(
+        "generate", timeout=seconds_left, prompt=question, **GENERATE_SETTINGS
+    ).get("response")
     if not isinstance(text, str):
         raise LLMUnavailable("В ответе Ollama нет текста.")
     return text.strip()
