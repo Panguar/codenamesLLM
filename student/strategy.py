@@ -1,6 +1,7 @@
 """Кнопка «Предложить шифр» вызывает get_clue(board) на ноутбуке капитана."""
 
 import os
+import sys
 
 from support.llm import start_clue
 
@@ -21,10 +22,14 @@ def get_clue(board: Board) -> str:
         word for word in allowed_words(related, board) if not looks_related(word, board)
     ]
     if not candidates:
-        raise ValueError(
-            "Добавьте в слова_для_подсказок.txt строку со своей карточкой и подсказкой. "
-            "Затем перезапустите бота."
-        )
+        # Править файл тем во время игры нельзя, поэтому бот обязан ответить сам:
+        # берём любое допустимое слово, лучшее по той же оценке риска.
+        say("Нет подсказки, связанной со своими карточками, беру самую безопасную.")
+        candidates = [
+            word for word in allowed_words(list(MODEL), board) if not looks_related(word, board)
+        ]
+    if not candidates:
+        raise ValueError("Бот не нашёл ни одного допустимого слова для подсказки.")
     # Сортировка устойчивая: при равных оценках порядок тот же, что у max в прошлой версии.
     ranked = sorted(candidates, key=lambda word: score_clue(word, board), reverse=True)
     best = choose_with_qwen(ranked[:CHECKED_BY_QWEN], board)
@@ -80,11 +85,36 @@ def choose_with_qwen(ranked: list[str], board: Board) -> str:
         for word in ranked:
             guesses[word] = guess(word, count_cards(word, board), board)
     except Exception as error:
-        print(f"Qwen не помогла, беру вариант без неё. {error!r}", flush=True)
+        say(f"Qwen не помогла, беру вариант без неё. {error!r}")
+        say(f"Выбрано: {ranked[0]} {count_cards(ranked[0], board)}")
         return ranked[0]
+    say("Qwen проверила варианты (что она открыла бы по каждому):")
     for word in ranked:
-        print(f"  {word} {count_cards(word, board)}: Qwen откроет {guesses[word]}", flush=True)
-    return max(ranked, key=lambda word: final_score(word, guesses[word], board))
+        opened = ", ".join(f"{card} ({card_color(card, board)})" for card in guesses[word])
+        say(f"  {word} {count_cards(word, board)}: {opened or 'ничего'}")
+    best = max(ranked, key=lambda word: final_score(word, guesses[word], board))
+    say(f"Выбрано: {best} {count_cards(best, board)}")
+    return best
+
+
+def say(text: str) -> None:
+    """Напечатать строку капитану. Ошибка кодировки консоли не должна ронять бота."""
+    try:
+        print(text, flush=True)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "utf-8"
+        print(text.encode(encoding, "replace").decode(encoding), flush=True)
+
+
+def card_color(card: str, board: Board) -> str:
+    """Подписать карточку для вывода в консоль капитану."""
+    if card in board["ours"]:
+        return "своя"
+    if card in board["assassin"]:
+        return "ЧЁРНАЯ"
+    if card in board["opponents"]:
+        return "чужая"
+    return "нейтральная"
 
 
 def final_score(
