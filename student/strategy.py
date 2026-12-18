@@ -3,7 +3,7 @@
 import os
 import sys
 
-from support.llm import start_clue
+from support.llm import MAX_REQUESTS, start_clue
 
 from .board import Board
 from .clue_rules import allowed_words
@@ -13,6 +13,9 @@ from .vectors import MODEL, closest_match
 
 # Сколько лучших вариантов кода проверяет Qwen. Один вариант — один запрос из 10.
 CHECKED_BY_QWEN = 5
+# Сколько запасных вариантов Qwen проверяет, если во всех первых открыла бы чёрную.
+EXTRA_IF_ALL_BLACK = 5
+assert CHECKED_BY_QWEN + EXTRA_IF_ALL_BLACK <= MAX_REQUESTS, "не больше 10 запросов на подсказку"
 
 
 def get_clue(board: Board) -> str:
@@ -30,9 +33,9 @@ def get_clue(board: Board) -> str:
         ]
     if not candidates:
         raise ValueError("Бот не нашёл ни одного допустимого слова для подсказки.")
-    # Сортировка устойчивая: при равных оценках порядок тот же, что у max в прошлой версии.
+    # Сортировка устойчивая: при равных оценках порядок как в файле тем.
     ranked = sorted(candidates, key=lambda word: score_clue(word, board), reverse=True)
-    best = choose_with_qwen(ranked[:CHECKED_BY_QWEN], board)
+    best = choose_with_qwen(ranked[: CHECKED_BY_QWEN + EXTRA_IF_ALL_BLACK], board)
     return f"{best} {count_cards(best, board)}"
 
 
@@ -75,26 +78,47 @@ def stem(word: str) -> str:
 def choose_with_qwen(ranked: list[str], board: Board) -> str:
     """Дать Qwen отгадать каждый вариант и выбрать лучший с учётом её ответов.
 
-    Если Qwen не ответила хотя бы на один вариант, берём лучший вариант кода.
+    Сначала Qwen проверяет CHECKED_BY_QWEN лучших вариантов. Если по каждому она открыла
+    бы чёрную (или ничего не назвала), проверяет запасные по одному, пока не найдёт
+    вариант, где она назвала карточки и среди них нет чёрной.
+    Если Qwen не ответила хотя бы на один из первых вариантов, берём лучший вариант кода.
+    Сбой на запасных не страшен: выбираем среди уже проверенных.
     Ловим любую ошибку, а не только LLMUnavailable: например, если Ollama упадёт
     посреди ответа. Игрок должен получить подсказку, а не сообщение об ошибке.
     """
     start_clue()
     guesses = {}
     try:
-        for word in ranked:
+        for word in ranked[:CHECKED_BY_QWEN]:
             guesses[word] = guess(word, count_cards(word, board), board)
     except Exception as error:
         say(f"Qwen не помогла, беру вариант без неё. {error!r}")
         say(f"Выбрано: {ranked[0]} {count_cards(ranked[0], board)}")
         return ranked[0]
+    for word in ranked[CHECKED_BY_QWEN:]:
+        if any(qwen_safe(guesses[checked], board) for checked in guesses):
+            break
+        try:
+            guesses[word] = guess(word, count_cards(word, board), board)
+        except Exception as error:
+            say(f"Qwen не проверила запасные варианты. {error!r}")
+            break
     say("Qwen проверила варианты (что она открыла бы по каждому):")
-    for word in ranked:
+    for word in guesses:
         opened = ", ".join(f"{card} ({card_color(card, board)})" for card in guesses[word])
         say(f"  {word} {count_cards(word, board)}: {opened or 'ничего'}")
-    best = max(ranked, key=lambda word: final_score(word, guesses[word], board))
+    # max берёт первый из равных, а guesses хранит варианты в порядке оценки кода.
+    best = max(guesses, key=lambda word: final_score(word, guesses[word], board))
     say(f"Выбрано: {best} {count_cards(best, board)}")
     return best
+
+
+def qwen_safe(guessed: list[str], board: Board) -> bool:
+    """Qwen назвала карточки по варианту, и чёрной среди них нет.
+
+    Пустой ответ (Qwen ответила не по делу) — неизвестный риск, а не безопасность.
+    """
+    return bool(guessed) and not any(card in board["assassin"] for card in guessed)
 
 
 def say(text: str) -> None:
@@ -123,17 +147,19 @@ def final_score(
     """Добавить к оценке кода ответ Qwen.
 
     Qwen открывает карточки по порядку, как отгадчики. Считаем свои карточки до первой
-    ошибки. Чёрная в любом месте её ответа понижает вариант. Но риск по файлу тем важнее:
-    Qwen ошибается, поэтому она выбирает только среди одинаково безопасных вариантов.
+    ошибки. Порядок важности:
+    1. Нет связи с чёрной по файлу тем: файл надёжнее ответа Qwen.
+    2. Qwen назвала карточки, и чёрной среди них нет. Это важнее связи с чужими по файлу тем: чужая карточка
+       стоит хода, а чёрная — всей партии. Пример: «питомец» при чёрной «мыши».
+    3. Нет связи с чужими и нейтральными по файлу тем, дальше — сколько своих отгадано.
     """
     no_black, no_others, count, strength = score_clue(word, board)
-    qwen_black = any(card in board["assassin"] for card in guessed)
     hits = 0
     for card in guessed:
         if card not in board["ours"]:
             break
         hits += 1
-    return (no_black, no_others, not qwen_black, hits, count, strength)
+    return (no_black, qwen_safe(guessed, board), no_others, hits, count, strength)
 
 
 def score_clue(word: str, board: Board) -> tuple[bool, bool, int, int]:
